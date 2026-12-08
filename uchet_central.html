@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сбор информации — учёт по объектам</title>
+<style>
+:root{--bg:#f2f5f8;--card:#fff;--acc:#1a6feb;--ok:#1a9e4b;--bad:#c9352c;--line:#dde5ec}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:#1d2733;font-size:15px}
+header{background:#5b2d86;color:#fff;padding:12px 16px}
+header .t{font-size:18px;font-weight:700}
+header .s{opacity:.85;font-size:13px;margin-top:2px}
+nav{display:flex;gap:4px;background:#fff;border-bottom:1px solid var(--line);padding:6px 8px;position:sticky;top:0;z-index:5;flex-wrap:wrap}
+nav button{border:0;background:none;padding:8px 10px;border-radius:8px;font-size:14px;cursor:pointer;color:#3d4a5a}
+nav button.active{background:#efe7fb;color:#5b2d86;font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:14px 12px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{border:0;border-radius:8px;padding:8px 14px;font-size:14px;cursor:pointer;background:#e8eef5;color:#24303d}
+.btn.primary{background:var(--acc);color:#fff}
+.btn.violet{background:#7a4bc4;color:#fff}
+.btn.ok{background:var(--ok);color:#fff}
+.btn.warn{background:var(--bad);color:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+input,select,textarea{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#fff}
+label{font-size:13px;color:#5a6675;display:block;margin:8px 0 4px}
+table{width:100%;border-collapse:collapse;background:#fff}
+th,td{border:1px solid var(--line);padding:5px 7px;font-size:13px;text-align:left}
+th{background:#f0f4f8}
+.badge{font-size:11px;padding:2px 7px;border-radius:12px;background:#eef2f6;color:#66727f}
+.badge.new{background:#fdeaea;color:var(--bad)}
+.badge.done{background:#e2f5e9;color:var(--ok)}
+.hint{font-size:12px;color:#8a94a1}
+.overlay{position:fixed;inset:0;background:rgba(15,30,50,.45);display:flex;align-items:center;justify-content:center;z-index:50}
+.dlg{background:#fff;border-radius:12px;padding:18px;width:min(92vw,440px);max-height:86vh;overflow:auto}
+hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+.chk{display:inline-flex;align-items:center;gap:4px;font-size:13px;margin-right:10px}
+.pv td,.pv th{text-align:center;padding:3px 4px;font-size:11px}
+.pv td.lbl,.pv th.lbl{text-align:left;font-size:12px;white-space:nowrap}
+.pv td.gsep,.pv th.gsep{border-left:2px solid #444}
+</style>
+</head>
+<body>
+<header>
+  <div class="t">Приложение сбора информации</div>
+  <div class="s">Учёт сотрудников на объектах · исправления · отчёты</div>
+</header>
+<nav id="nav">
+  <button data-tab="imp">Импорт данных</button>
+  <button data-tab="obj">Объекты</button>
+  <button data-tab="emp">Сотрудники</button>
+  <button data-tab="jr">Журнал</button>
+  <button data-tab="req">Заявки <span id="reqBadge"></span></button>
+  <button data-tab="rep">Отчёты</button>
+</nav>
+<main id="main"></main>
+
+<div class="overlay" id="modal" style="display:none">
+  <div class="dlg"><h3 id="mTitle" style="margin-top:0;font-size:16px"></h3><div id="mBody"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:14px">
+    <button class="btn" id="mCancel">Отмена</button>
+    <button class="btn primary" id="mOk">Сохранить</button></div></div>
+</div>
+
+
+<script>
+const LS_KEY='uchet_central_v1';
+let DB=null;try{DB=JSON.parse(localStorage.getItem(LS_KEY))}catch(e){}
+if(!DB)DB={objects:[],employees:[],events:[],reports:[]};
+window.addEventListener('error',function(ev){var b=document.getElementById('errBanner');if(!b){b=document.createElement('div');b.id='errBanner';b.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#b00020;color:#fff;padding:8px 12px;font-size:13px';document.body.appendChild(b)}b.textContent='Ошибка приложения: '+(ev.message||'')});
+let tab='imp', jrFilter={obj:'',emp:'',from:'',to:''};
+
+function save(){localStorage.setItem(LS_KEY,JSON.stringify(DB))}
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function p2(n){return String(n).padStart(2,'0')}
+function todayISO(){var d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())}
+function uid(){return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
+function objName(id){var o=DB.objects.filter(function(x){return x.id===id})[0];return o?o.name:'(объект удалён)'}
+function empName(id){var e=DB.employees.filter(function(x){return x.id===id})[0];return e?e.name:'(сотрудник удалён)'}
+var MON=['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+
+var mCb=null;
+function askModal(title,bodyHtml,cb){
+  document.getElementById('mTitle').textContent=title;
+  document.getElementById('mBody').innerHTML=bodyHtml;
+  mCb=cb;document.getElementById('modal').style.display='flex';
+}
+document.getElementById('mCancel').onclick=function(){document.getElementById('modal').style.display='none';mCb=null};
+document.getElementById('mOk').onclick=function(){document.getElementById('modal').style.display='none';if(mCb){var f=mCb;mCb=null;f()}};
+
+document.querySelectorAll('#nav button').forEach(function(b){b.onclick=function(){tab=b.dataset.tab;
+  document.querySelectorAll('#nav button').forEach(function(x){x.classList.toggle('active',x===b)});render();}});
+
+function findOrCreateObj(name){
+  var o=null;DB.objects.forEach(function(x){if(!o&&x.name.toLowerCase()===name.toLowerCase())o=x});
+  if(!o){o={id:uid(),name:name};DB.objects.push(o)}
+  return o;
+}
+function findOrCreateEmp(name,objId){
+  var e=null;DB.employees.forEach(function(x){if(!e&&x.name.toLowerCase()===name.toLowerCase())e=x});
+  if(!e){e={id:uid(),name:name,objIds:[]};DB.employees.push(e)}
+  if(objId&&e.objIds.indexOf(objId)<0)e.objIds.push(objId);
+  return e;
+}
+function handleFiles(files){
+  Array.prototype.forEach.call(files,function(f){
+    var r=new FileReader();
+    r.onload=function(){
+      var msg='';
+      try{
+        var d=JSON.parse(r.result);
+        if(d.app==='uchet-exchange'){
+          var nE=0,sE=0,nR=0;
+          var o=findOrCreateObj(d.object||'(без названия)');
+          (d.events||[]).forEach(function(ev){
+            var dup=DB.events.some(function(x){return x.id===ev.id});
+            if(dup){sE++;return}
+            var emp=findOrCreateEmp(ev.name,o.id);
+            DB.events.push({id:ev.id,objId:o.id,empId:emp.id,type:ev.type,ts:ev.ts,purpose:ev.purpose||'',source:'ctrl',edited:false,origTs:null,origPurpose:null});
+            nE++;
+          });
+          (d.reports||[]).forEach(function(rp){
+            if(DB.reports.some(function(x){return x.id===rp.id}))return;
+            var emp=findOrCreateEmp(rp.name,o.id);
+            DB.reports.push({id:rp.id,objId:o.id,empId:emp.id,text:rp.text,created:rp.created,status:'new'});
+            nR++;
+          });
+          msg='ОК: '+f.name+' — новые отметки: '+nE+', дубликатов пропущено: '+sE+', новых заявок: '+nR+'.';
+          save();
+        }else if(d.app==='uchet-backup'){
+          if(!confirm('Заменить всю текущую базу резервной копией?')){msg='Отменено: '+f.name;return}
+          DB=d;save();msg='ОК: база восстановлена из '+f.name+'.';
+        }else if(d.app==='roster'){
+          msg='Это список для контролёра — его загружают в приложение контролёра, а не сюда.';
+        }else msg='Внимание: '+f.name+' — неизвестный формат файла.';
+      }catch(e){msg='Ошибка: '+f.name+' — файл повреждён или это не JSON.'}
+      var box=document.getElementById('impLog');
+      if(box){var div=document.createElement('div');div.textContent=msg;box.prepend(div)}
+      updateBadge();
+    };
+    r.readAsText(f);
+  });
+}
+function dl(text,name){
+  var blob=new Blob([text],{type:'application/json'});
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href)},2000);
+}
+function renderImp(){
+  var m=document.getElementById('main');
+  m.innerHTML='<div class="card"><h3 style="margin-top:0">Импорт файлов обмена от контролёров</h3>'+
+   '<input type="file" id="impFiles" multiple accept=".json,application/json">'+
+   '<p class="hint">Выберите один или несколько файлов «обмен_….json», полученных от контролёров. Данные добавятся к журналу; повторный импорт того же файла дубликатов не создаст.</p><div id="impLog"></div></div>'+
+   '<div class="card"><h3 style="margin-top:0">Список сотрудников для контролёра</h3>'+
+   '<div class="row"><select id="rosterObj" style="width:auto"><option value="">— выберите объект —</option>'+
+   DB.objects.map(function(o){return '<option value="'+o.id+'">'+esc(o.name)+'</option>'}).join('')+'</select>'+
+   '<button class="btn primary" id="rosterGo">Скачать список (.json)</button></div>'+
+   '<p class="hint">Файл содержит название объекта и сотрудников, закреплённых за ним. Передайте его контролёру: в приложении контролёра — Настройки, затем «Загрузить список сотрудников».</p></div>'+
+   '<div class="card"><h3 style="margin-top:0">Резервная копия</h3><div class="row">'+
+   '<button class="btn" id="bkDown">Скачать базу (.json)</button>'+
+   '<label style="margin:0">Восстановить из копии:</label><input type="file" id="bkUp" accept=".json,application/json" style="width:auto"></div></div>';
+  document.getElementById('impFiles').onchange=function(e){handleFiles(e.target.files)};
+  document.getElementById('rosterGo').onclick=function(){
+    var id=document.getElementById('rosterObj').value;if(!id){alert('Выберите объект');return}
+    var o=DB.objects.filter(function(x){return x.id===id})[0];
+    var emps=DB.employees.filter(function(e){return e.objIds.indexOf(id)>=0});
+    var data={app:'roster',object:o.name,employees:emps.map(function(e){return {name:e.name}})};
+    dl(JSON.stringify(data,null,1),'список_'+o.name+'.json');
+  };
+  document.getElementById('bkDown').onclick=function(){dl(JSON.stringify(DB,null,1),'резервная_копия_'+todayISO()+'.json')};
+  document.getElementById('bkUp').onchange=function(e){
+    var f=e.target.files[0];if(!f)return;var r=new FileReader();
+    r.onload=function(){try{var d=JSON.parse(r.result);
+      if(!confirm('Заменить всю базу содержимым файла?'))return;
+      DB=d;save();updateBadge();render();
+    }catch(err){alert('Не удалось прочитать файл')}};
+    r.readAsText(f);
+  };
+}
+
+function renderObj(){
+  var m=document.getElementById('main');
+  var html='<div class="card"><h3 style="margin-top:0">Объекты</h3><div class="row">'+
+   '<input id="oNew" placeholder="Название объекта" style="flex:1"><button class="btn primary" id="oAdd">Добавить</button></div><hr>';
+  if(!DB.objects.length)html+='<p class="hint">Объектов пока нет — они появятся и автоматически при импорте файлов обмена.</p>';
+  DB.objects.forEach(function(o){
+    var n=DB.employees.filter(function(e){return e.objIds.indexOf(o.id)>=0}).length;
+    var cnt=DB.events.filter(function(e){return e.objId===o.id}).length;
+    html+='<div class="row" style="margin-bottom:6px"><b style="flex:1">'+esc(o.name)+'</b>'+
+     '<span class="hint">сотрудников: '+n+', отметок: '+cnt+'</span>'+
+     '<button class="btn small" data-ren="'+o.id+'">Переименовать</button>'+
+     '<button class="btn small warn" data-del="'+o.id+'">Удалить</button></div>';
+  });
+  html+='</div>';
+  m.innerHTML=html;
+  document.getElementById('oAdd').onclick=function(){
+    var v=document.getElementById('oNew').value.trim();if(!v)return;
+    var dup=DB.objects.some(function(o){return o.name.toLowerCase()===v.toLowerCase()});
+    if(dup){alert('Такой объект уже есть');return}
+    DB.objects.push({id:uid(),name:v});save();renderObj();
+  };
+  document.querySelectorAll('[data-ren]').forEach(function(b){b.onclick=function(){
+    var o=DB.objects.filter(function(x){return x.id===b.dataset.ren})[0];var v=prompt('Новое название объекта:',o.name);
+    if(v&&v.trim()){o.name=v.trim();save();renderObj()}
+  }});
+  document.querySelectorAll('[data-del]').forEach(function(b){b.onclick=function(){
+    var o=DB.objects.filter(function(x){return x.id===b.dataset.del})[0];
+    var cnt=DB.events.filter(function(e){return e.objId===o.id}).length;
+    if(confirm('Удалить объект «'+o.name+'»'+(cnt?' вместе с '+cnt+' отметками в журнале':'')+'?')){
+      DB.objects=DB.objects.filter(function(x){return x.id!==o.id});
+      DB.events=DB.events.filter(function(e){return e.objId!==o.id});
+      DB.reports=DB.reports.filter(function(r){return r.objId!==o.id});
+      DB.employees.forEach(function(e){e.objIds=e.objIds.filter(function(x){return x!==o.id})});
+      save();renderObj();
+    }
+  }});
+}
+
+function renderEmp(){
+  var m=document.getElementById('main');
+  var html='<div class="card"><h3 style="margin-top:0">Сотрудники</h3><div class="row">'+
+   '<input id="eNew" placeholder="ФИО сотрудника" style="flex:1;min-width:180px">'+
+   '<button class="btn primary" id="eAdd">Добавить</button></div><hr>';
+  if(!DB.employees.length)html+='<p class="hint">Список пуст. Сотрудники также добавляются автоматически из файлов обмена контролёров.</p>';
+  DB.employees.forEach(function(e){
+    html+='<div class="row" style="margin-bottom:8px"><b style="min-width:160px">'+esc(e.name)+'</b>'+
+     '<span style="flex:1">'+DB.objects.map(function(o){return '<label class="chk"><input type="checkbox" data-chk="'+e.id+'|'+o.id+'"'+(e.objIds.indexOf(o.id)>=0?' checked':'')+'>'+esc(o.name)+'</label>'}).join('')+'</span>'+
+     '<button class="btn small" data-ren="'+e.id+'">Переименовать</button>'+
+     '<button class="btn small warn" data-del="'+e.id+'">Удалить</button></div>';
+  });
+  html+='</div>';
+  m.innerHTML=html;
+  document.getElementById('eAdd').onclick=function(){
+    var v=document.getElementById('eNew').value.trim();if(!v)return;
+    var dup=DB.employees.some(function(x){return x.name.toLowerCase()===v.toLowerCase()});
+    if(dup){alert('Такой сотрудник уже есть');return}
+    DB.employees.push({id:uid(),name:v,objIds:[]});save();renderEmp();
+  };
+  document.querySelectorAll('[data-chk]').forEach(function(c){c.onchange=function(){
+    var parts=c.dataset.chk.split('|');var e=DB.employees.filter(function(x){return x.id===parts[0]})[0];
+    if(c.checked){if(e.objIds.indexOf(parts[1])<0)e.objIds.push(parts[1])}
+    else e.objIds=e.objIds.filter(function(x){return x!==parts[1]});
+    save();
+  }});
+  document.querySelectorAll('[data-ren]').forEach(function(b){b.onclick=function(){
+    var e=DB.employees.filter(function(x){return x.id===b.dataset.ren})[0];var v=prompt('Новое ФИО:',e.name);
+    if(v&&v.trim()){e.name=v.trim();save();renderEmp()}
+  }});
+  document.querySelectorAll('[data-del]').forEach(function(b){b.onclick=function(){
+    var e=DB.employees.filter(function(x){return x.id===b.dataset.del})[0];
+    if(confirm('Удалить '+e.name+'? Отметки останутся в журнале со значением «(сотрудник удалён)».')){
+      DB.employees=DB.employees.filter(function(x){return x.id!==e.id});save();renderEmp();
+    }
+  }});
+}
+
+function renderJr(){
+  var m=document.getElementById('main');
+  var html='<div class="card"><div class="row">'+
+   '<select id="fObj" style="width:auto"><option value="">все объекты</option>'+
+   DB.objects.map(function(o){return '<option value="'+o.id+'"'+(jrFilter.obj===o.id?' selected':'')+'>'+esc(o.name)+'</option>'}).join('')+'</select>'+
+   '<select id="fEmp" style="width:auto"><option value="">все сотрудники</option>'+
+   DB.employees.map(function(e){return '<option value="'+e.id+'"'+(jrFilter.emp===e.id?' selected':'')+'>'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<input type="date" id="fFrom" value="'+jrFilter.from+'" style="width:auto">'+
+   '<input type="date" id="fTo" value="'+jrFilter.to+'" style="width:auto">'+
+   '<button class="btn primary" id="fGo">Показать</button>'+
+   '<button class="btn" id="fClr">Сбросить</button>'+
+   '<button class="btn violet" id="fAdd">＋ Отметка вручную</button></div></div>';
+  var evs=DB.events.filter(function(e){
+    return (!jrFilter.obj||e.objId===jrFilter.obj)&&(!jrFilter.emp||e.empId===jrFilter.emp)&&
+    (!jrFilter.from||e.ts.slice(0,10)>=jrFilter.from)&&(!jrFilter.to||e.ts.slice(0,10)<=jrFilter.to);
+  }).sort(function(a,b){return b.ts.localeCompare(a.ts)}).slice(0,300);
+  html+='<div class="card"><table><tr><th>Дата и время</th><th>Тип</th><th>Сотрудник</th><th>Объект</th><th>Цель прибытия</th><th></th></tr>';
+  if(!evs.length)html+='<tr><td colspan="6" class="hint">Нет отметок по выбранным условиям.</td></tr>';
+  evs.forEach(function(e){
+    html+='<tr><td>'+esc(e.ts.replace('T',' '))+'</td>'+
+     '<td>'+(e.type==='in'?'<b style="color:#1a9e4b">вход</b>':'<b style="color:#c9352c">выход</b>')+'</td>'+
+     '<td>'+esc(empName(e.empId))+'</td><td>'+esc(objName(e.objId))+'</td>'+
+     '<td>'+esc(e.purpose)+(e.edited?' <span class="badge">исправлено вручную</span>':'')+'</td>'+
+     '<td><button class="btn small" data-ed="'+e.id+'">Править</button> <button class="btn small warn" data-rm="'+e.id+'">Удалить</button></td></tr>';
+  });
+  html+='</table><p class="hint">Показаны последние 300 отметок по фильтру.</p></div>';
+  m.innerHTML=html;
+  document.getElementById('fGo').onclick=function(){
+    jrFilter={obj:document.getElementById('fObj').value,emp:document.getElementById('fEmp').value,
+      from:document.getElementById('fFrom').value,to:document.getElementById('fTo').value};
+    renderJr();
+  };
+  document.getElementById('fClr').onclick=function(){jrFilter={obj:'',emp:'',from:'',to:''};renderJr()};
+  document.getElementById('fAdd').onclick=function(){
+    askModal('Новая отметка (исправление)',
+     '<label>Объект</label><select id="aObj">'+DB.objects.map(function(o){return '<option value="'+o.id+'">'+esc(o.name)+'</option>'}).join('')+'</select>'+
+     '<label>Сотрудник</label><select id="aEmp">'+DB.employees.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+     '<label>Тип</label><select id="aType"><option value="in">вход</option><option value="out">выход</option></select>'+
+     '<label>Дата и время</label><input type="datetime-local" id="aTs" value="'+todayISO()+'T09:00">'+
+     '<label>Цель прибытия (для входа)</label><input id="aPur">',
+     function(){
+      var objId=document.getElementById('aObj').value, empId=document.getElementById('aEmp').value;
+      var ts=document.getElementById('aTs').value, pur=document.getElementById('aPur').value.trim();
+      if(!ts){alert('Укажите дату и время');return}
+      DB.events.push({id:uid(),objId:objId,empId:empId,type:document.getElementById('aType').value,ts:ts,purpose:pur,source:'admin',edited:true,origTs:null,origPurpose:null});
+      save();renderJr();
+     });
+  };
+  document.querySelectorAll('[data-ed]').forEach(function(b){b.onclick=function(){
+    var e=DB.events.filter(function(x){return x.id===b.dataset.ed})[0];
+    askModal('Исправление отметки',
+     '<p class="hint">'+esc(empName(e.empId))+' · '+esc(objName(e.objId))+'</p>'+
+     '<label>Дата и время</label><input type="datetime-local" id="aTs" value="'+e.ts+'">'+
+     '<label>Цель прибытия</label><input id="aPur" value="'+esc(e.purpose)+'">'+
+     '<p class="hint">Исходные значения сохраняются в отметке до её удаления.</p>',
+     function(){
+      if(!e.origTs){e.origTs=e.ts;e.origPurpose=e.purpose}
+      var ts=document.getElementById('aTs').value;
+      if(ts)e.ts=ts;
+      e.purpose=document.getElementById('aPur').value.trim();
+      e.edited=true;save();renderJr();
+     });
+  }});
+  document.querySelectorAll('[data-rm]').forEach(function(b){b.onclick=function(){
+    if(confirm('Удалить эту отметку?')){
+      DB.events=DB.events.filter(function(x){return x.id!==b.dataset.rm});save();renderJr();
+    }
+  }});
+}
+
+function updateBadge(){
+  var n=DB.reports.filter(function(r){return r.status==='new'}).length;
+  document.getElementById('reqBadge').textContent=n?'('+n+')':'';
+}
+function renderReq(){
+  var m=document.getElementById('main');
+  var html='<div class="card"><h3 style="margin-top:0">Заявки на исправление от контролёров</h3>';
+  if(!DB.reports.length)html+='<p class="hint">Заявок нет. Они появляются после импорта файлов обмена.</p>';
+  DB.reports.forEach(function(r){
+    html+='<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px">'+
+     '<div class="row"><b>'+esc(empName(r.empId))+'</b><span class="hint">'+esc(objName(r.objId))+'</span>'+
+     '<span class="badge '+(r.status==='new'?'new':'done')+'">'+(r.status==='new'?'новая':'обработана')+'</span>'+
+     '<span class="small" style="margin-left:auto">'+esc((r.created||'').slice(0,16).replace('T',' '))+'</span></div>'+
+     '<div style="margin-top:4px">'+esc(r.text)+'</div>'+
+     '<div class="row" style="margin-top:6px">'+
+     '<button class="btn small violet" data-fix="'+r.id+'">Исправить в журнале</button>'+
+     (r.status==='new'?'<button class="btn small ok" data-done="'+r.id+'">Отметить обработанной</button>':'')+
+     '</div></div>';
+  });
+  html+='</div>';
+  m.innerHTML=html;
+  document.querySelectorAll('[data-done]').forEach(function(b){b.onclick=function(){
+    var r=DB.reports.filter(function(x){return x.id===b.dataset.done})[0];r.status='done';save();updateBadge();renderReq();
+  }});
+  document.querySelectorAll('[data-fix]').forEach(function(b){b.onclick=function(){
+    var r=DB.reports.filter(function(x){return x.id===b.dataset.fix})[0];
+    jrFilter={obj:r.objId,emp:r.empId,from:(r.created||todayISO()).slice(0,10),to:''};
+    tab='jr';
+    document.querySelectorAll('#nav button').forEach(function(x){x.classList.toggle('active',x.dataset.tab==='jr')});
+    renderJr();
+  }});
+}
+
+function durMin(s){
+  function toMin(ts){return (+ts.slice(11,13))*60+ +ts.slice(14,16)}
+  var a=toMin(s.in);
+  var b=s.out?toMin(s.out):(23*60+59);
+  return Math.max(0,b-a);
+}
+function fmtHM(min){return p2(Math.floor(min/60))+':'+p2(min%60)}
+function monthData(objId,empId,y,m0){
+  var evs=DB.events.filter(function(e){
+    return e.objId===objId&&e.empId===empId&&+e.ts.slice(0,4)===y&&+e.ts.slice(5,7)===m0+1;
+  }).sort(function(a,b){return a.ts.localeCompare(b.ts)});
+  var byDay={};evs.forEach(function(e){var d=+e.ts.slice(8,10);if(!byDay[d])byDay[d]=[];byDay[d].push(e)});
+  var days={},maxP=0,totalMin=0,uniqDays=0;
+  for(var d=1;d<=31;d++){
+    var list=byDay[d]||[];var ses=[],cur=null;
+    list.forEach(function(e){
+      if(e.type==='in'){if(cur)ses.push(cur);cur={in:e.ts,out:null}}
+      else if(cur){cur.out=e.ts;ses.push(cur);cur=null}
+    });
+    if(cur)ses.push(cur);
+    var purposes=[];
+    list.forEach(function(e){if(e.type==='in'&&e.purpose&&purposes.indexOf(e.purpose)<0)purposes.push(e.purpose)});
+    var total=ses.reduce(function(a,s){return a+durMin(s)},0);
+    days[d]={ses:ses,purposes:purposes,total:total};
+    if(ses.length){uniqDays++;totalMin+=total}
+    if(ses.length>maxP)maxP=ses.length;
+  }
+  return {days:days,maxP:Math.max(maxP,2),totalMin:totalMin,uniqDays:uniqDays};
+}
+function visitLabel(k,phaseIn){return phaseIn?(k===0?'прибыл':k===1?'прибыл 2':'прибыл '+(k+1)):(k===0?'убыл':k===1?'убыл 2':'убыл '+(k+1))}
+function rowsFor(empName,y,m0,md){
+  var rows=[];
+  for(var k=0;k<md.maxP;k++){
+    var cin=[],cout=[];
+    for(var i=0;i<31;i++){
+      var s=md.days[i+1].ses[k];
+      cin.push(s&&s.in?s.in.slice(11,16):'');
+      cout.push(s&&s.out?s.out.slice(11,16):'');
+    }
+    rows.push({label:visitLabel(k,true),cells:cin});
+    rows.push({label:visitLabel(k,false),cells:cout});
+  }
+  var itog=[];
+  for(var j=0;j<31;j++){var t=md.days[j+1].total;itog.push(t?fmtHM(t):'')}
+  rows.push({label:'ИТОГО - общее время пребывания\n'+empName+' на участке за день',cells:itog,bold:true});
+  rows.push({blank:true});
+  return rows;
+}
+function goalRows(y,m0,md){
+  var g=[];
+  for(var d=1;d<=31;d++){
+    if(!md.days[d].ses.length)continue;
+    var ps=md.days[d].purposes.join('; ');
+    if(!ps)ps='—';
+    g.push({date:p2(d)+'.'+p2(m0+1),goals:ps});
+  }
+  return g;
+}
+function xlsDoc(inner){
+  return '\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8">'+
+  '<style>table{border-collapse:collapse;margin-bottom:14pt}td,th{border:1px solid #7f7f7f;font-family:Calibri,Arial,sans-serif;font-size:11pt;text-align:center;white-space:nowrap;padding:1pt 3pt}'+
+  '.hdr{background:#BFBFBF;font-weight:700}.wknd{background:#BFBFBF}.ex{background:#A6A6A6}.name{font-weight:700;vertical-align:middle}.lt{text-align:left}.ttl{font-size:12pt}.gsep{border-left:2px solid #000}</style>'+
+  '</head><body>'+inner+'</body></html>';
+}
+function xlsTableFor(objName,empName,y,m0,md){
+  var days=Array.apply(null,Array(31)).map(function(_,i){return i+1});
+  function wkd(d){var w=new Date(y,m0,d).getDay();return w===0||w===6}
+  var rows=rowsFor(empName,y,m0,md),vis=[],itog=null;
+  rows.forEach(function(rw){
+    if(rw.blank)return;
+    if(rw.label.indexOf('ИТОГО')===0){itog=rw;return}
+    vis.push(rw);
+  });
+  var h='<table>';
+  h+='<tr><td class="hdr ttl" colspan="33">Учёт количества времени пребывания сотрудником на участке '+esc(objName)+'</td></tr>';
+  h+='<tr><td class="nb" colspan="2"></td><td colspan="31">'+MON[m0]+' '+y+'</td></tr>';
+  h+='<tr><td class="nb" colspan="2"></td>'+days.map(function(d){return '<td class="hdr'+(wkd(d)?' wknd':'')+'">'+d+'</td>'}).join('')+'</tr>';
+  vis.forEach(function(rw,i){
+    h+='<tr>'+(i===0?'<td class="name" rowspan="'+vis.length+'">'+esc(empName)+'</td>':'')+
+      '<td class="lt">'+esc(rw.label)+'</td>'+
+      rw.cells.map(function(c,i){return '<td'+(wkd(i+1)?' class="wknd"':'')+'>'+esc(String(c))+'</td>'}).join('')+'</tr>';
+  });
+  if(itog)h+='<tr><td class="hdr" colspan="2">'+esc(itog.label).split('\n').join('<br>')+'</td>'+itog.cells.map(function(c,i){return '<td'+(wkd(i+1)?' class="wknd"':'')+'>'+esc(String(c))+'</td>'}).join('')+'</tr>';
+  h+='<tr><td colspan="33" style="border:none"></td></tr>';
+  h+='<tr><td class="hdr">дата</td><td class="hdr lt" colspan="32">Цель прибытия</td></tr>';
+  goalRows(y,m0,md).forEach(function(g){
+    h+='<tr><td>'+g.date+'</td><td colspan="32" style="text-align:left">'+esc(g.goals)+'</td></tr>';
+  });
+  return h+'</table>';
+}
+function xlsSummary(e,y,m0,sumRows,totDays,totMin){
+  var h='<table>';
+  h+='<tr><td class="hdr ttl" colspan="4">Сводка: '+esc(e.name)+' — '+MON[m0]+' '+y+'</td></tr>';
+  h+='<tr><td class="hdr lt">Объект</td><td class="hdr">Уникальных дней</td><td class="hdr">Всего времени</td><td class="hdr lt">Чем занимался (цели прибытия)</td></tr>';
+  sumRows.forEach(function(r){h+='<tr><td class="lt">'+esc(r.obj)+'</td><td>'+r.days+'</td><td>'+fmtHM(r.min)+'</td><td class="lt">'+esc(r.purp.join('; '))+'</td></tr>'});
+  h+='<tr><td class="hdr lt">ИТОГО</td><td class="hdr">'+totDays+'</td><td class="hdr">'+fmtHM(totMin)+'</td><td class="hdr"></td></tr>';
+  return h+'</table>';
+}
+function dlXls(inner,fname){
+  var html=xlsDoc(inner);
+  var blob=new Blob([html],{type:'application/vnd.ms-excel;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=fname;
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},500);
+}
+function previewHtml(objName,empName,y,m0,md){
+  var days=Array.apply(null,Array(31)).map(function(_,i){return i+1});
+  function wkd(d){var w=new Date(y,m0,d).getDay();return w===0||w===6}
+  var rows=rowsFor(empName,y,m0,md),vis=[],itog=null;
+  rows.forEach(function(rw){
+    if(rw.blank)return;
+    if(rw.label.indexOf('ИТОГО')===0){itog=rw;return}
+    vis.push(rw);
+  });
+  var h='<div style="overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:10px"><table class="pv">';
+  h+='<tr><th class="lbl" colspan="33">Учёт количества времени пребывания сотрудником на участке '+esc(objName)+'</th></tr>';
+  h+='<tr><th class="lbl" colspan="2"></th><th>'+MON[m0]+' '+y+'</th></tr>';
+  h+='<tr><th class="lbl" colspan="2"></th>'+days.map(function(d){return '<th'+(wkd(d)?' style="background:#BFBFBF"':'')+'>'+d+'</th>'}).join('')+'</tr>';
+  vis.forEach(function(rw,i){
+    h+='<tr>'+(i===0?'<td class="lbl" rowspan="'+vis.length+'" style="font-weight:700;vertical-align:middle">'+esc(empName)+'</td>':'')+
+      '<td class="lbl">'+esc(rw.label)+'</td>'+
+      rw.cells.map(function(c,j){return '<td'+(wkd(j+1)?' style="background:#BFBFBF"':'')+(rw.bold?' style="font-weight:700"':'')+'>'+esc(String(c))+'</td>'}).join('')+'</tr>';
+  });
+  if(itog)h+='<tr><td class="lbl" colspan="2" style="font-weight:700">'+esc(itog.label).split('\n').join('<br>')+'</td>'+
+    itog.cells.map(function(c,j){return '<td style="'+(wkd(j+1)?'background:#BFBFBF;':'')+'font-weight:700">'+esc(String(c))+'</td>'}).join('')+'</tr>';
+  h+='<tr><td colspan="33" style="border:none"></td></tr>';
+  h+='<tr><th class="lbl">дата</th><th class="lbl" colspan="32">Цель прибытия</th></tr>';
+  goalRows(y,m0,md).forEach(function(g){
+    h+='<tr><td>'+esc(g.date)+'</td><td colspan="32" style="text-align:left">'+esc(g.goals)+'</td></tr>';
+  });
+  h+='<tr><td class="lbl" colspan="2" style="font-weight:700">Итого за месяц</td><td class="lbl" colspan="31">время '+fmtHM(md.totalMin)+' · уникальных дней: '+md.uniqDays+'</td></tr></table></div>';
+  h+='<p class="hint">Если у сотрудника за день не зафиксирован выход, время считается до 23:59 — такую отметку можно исправить в журнале.</p>';
+  return h;
+}
+function rpErr(err){var t='Ошибка при формировании отчёта: '+(err&&err.message||err);document.getElementById('rpPv').innerHTML='<p style="color:#b00020;font-weight:700">'+esc(t)+'</p>';}
+function matrixData(y,m0){
+  var objs=DB.objects.filter(function(o){
+    return DB.events.some(function(e){return e.objId===o.id&&+e.ts.slice(0,4)===y&&+e.ts.slice(5,7)===m0+1});
+  });
+  var rows=DB.employees.map(function(e){
+    var cells=[],tot=0,totDays=0;
+    objs.forEach(function(o){
+      var md=monthData(o.id,e.id,y,m0);
+      cells.push({d:md.uniqDays,m:md.totalMin});
+      tot+=md.totalMin;totDays+=md.uniqDays;
+    });
+    return {name:e.name,cells:cells,totDays:totDays,totMin:tot};
+  });
+  rows.sort(function(a,b){return b.totMin-a.totMin||a.name.localeCompare(b.name)});
+  return {objs:objs,rows:rows};
+}
+function matrixHtml(y,m0,mx){
+  var n=1+2*(mx.objs.length+1);
+  var h='<table class="pv">';
+  h+='<tr><th class="hdr ttl" colspan="'+n+'">Учет рабочего времени за '+MON[m0]+' '+y+'</th></tr>';
+  h+='<tr><th class="hdr" rowspan="2"></th><th class="hdr gsep" colspan="2">По всем объектам</th>'+
+    mx.objs.map(function(o){return '<th class="hdr gsep" colspan="2">'+esc(o.name)+'</th>'}).join('')+'</tr>';
+  h+='<tr>'+Array.apply(null,Array(mx.objs.length+1)).map(function(){return '<th class="hdr">Дней</th><th class="hdr">Часов</th>'}).join('')+'</tr>';
+  mx.rows.forEach(function(r){
+    h+='<tr><td class="lt name">'+esc(r.name)+'</td>'+
+      '<td class="gsep">'+r.totDays+'</td><td>'+fmtHM(r.totMin)+'</td>'+
+      r.cells.map(function(c){return '<td class="gsep">'+c.d+'</td><td>'+fmtHM(c.m)+'</td>'}).join('')+
+      '</tr>';
+  });
+  return h+'</table>';
+}
+function renderRep(){
+  var m=document.getElementById('main');
+  var yNow=new Date().getFullYear(),mNow=new Date().getMonth();
+  m.innerHTML='<div class="card"><h3 style="margin-top:0">Отчёт за месяц</h3>'+
+   '<div class="row">'+
+   '<select id="rpObj" style="width:auto"><option value="__all__">Все объекты</option>'+DB.objects.map(function(o){return '<option value="'+o.id+'">'+esc(o.name)+'</option>'}).join('')+'</select>'+
+   '<select id="rpEmp" style="width:auto"><option value="">— сотрудник —</option>'+DB.employees.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<input type="month" id="rpMonth" value="'+yNow+'-'+p2(mNow+1)+'" style="width:auto">'+
+   '<button class="btn primary" id="rpShow">Сформировать</button>'+
+   '<button class="btn" id="rpSum">Свод по сотрудникам</button>'+
+   '</div><div id="rpInfo"></div><div id="rpPv"></div></div>';
+  document.getElementById('rpShow').onclick=show;
+  document.getElementById('rpSum').onclick=function(){
+    var mv=document.getElementById('rpMonth').value;
+    if(!mv){alert('Выберите месяц');return}
+    var y=+mv.slice(0,4),m0=+mv.slice(5,7)-1;
+    document.getElementById('rpInfo').innerHTML='';
+    document.getElementById('rpPv').innerHTML='';
+    try{
+      var mx=matrixData(y,m0);
+      if(!mx.objs.length||!mx.rows.length){
+        document.getElementById('rpPv').innerHTML='<p class="hint">За '+MON[m0]+' '+y+' отметок нет — свод пуст.</p>';return;
+      }
+      var t=matrixHtml(y,m0,mx);
+      document.getElementById('rpInfo').innerHTML='<p style="margin:8px 0 0"><b>Сотрудников:</b> '+mx.rows.length+' · <b>объектов:</b> '+mx.objs.length+'</p>';
+      document.getElementById('rpPv').innerHTML='<div style="overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:10px">'+t+
+        '</div><div class="row" style="margin-top:10px"><button class="btn ok" id="rpSumXl">Скачать Excel</button></div>';
+      document.getElementById('rpSumXl').onclick=function(){
+        try{dlXls(t,'Свод сотрудников '+y+'-'+p2(m0+1)+'.xls')}catch(err){alert('Ошибка выгрузки: '+(err&&err.message||err))}
+      };
+    }catch(err){rpErr(err)}
+  };
+  function show(){
+    var selObj=document.getElementById('rpObj').value,selEmp=document.getElementById('rpEmp').value;
+    var mv=document.getElementById('rpMonth').value;
+    if(selEmp===''||!mv){alert('Выберите сотрудника и месяц');return}
+    if(selObj===''){alert('Выберите объект');return}
+    var y=+mv.slice(0,4),m0=+mv.slice(5,7)-1;
+    var e=DB.employees.filter(function(x){return x.id===selEmp})[0];
+    document.getElementById('rpInfo').innerHTML='';
+    document.getElementById('rpPv').innerHTML='';
+    try{
+    if(selObj==='__all__'){showAll(y,m0,e);return}
+    var o=DB.objects.filter(function(x){return x.id===selObj})[0];
+    var md=monthData(selObj,selEmp,y,m0);
+    if(!md.uniqDays){document.getElementById('rpPv').innerHTML='<p class="hint">За выбранный месяц у сотрудника '+esc(e.name)+' нет отметок на объекте «'+esc(o.name)+'».</p>';return}
+    document.getElementById('rpInfo').innerHTML='<p style="margin:8px 0 0"><b>Уникальных дней на объекте:</b> '+md.uniqDays+' · <b>Всего за месяц:</b> '+fmtHM(md.totalMin)+'</p>';
+    document.getElementById('rpPv').innerHTML=previewHtml(o.name,e.name,y,m0,md)+
+     '<div class="row" style="margin-top:10px"><button class="btn ok" id="rpXl">Скачать Excel</button></div>';
+    }catch(err){rpErr(err);return}
+    document.getElementById('rpXl').onclick=function(){
+      try{
+        dlXls(xlsTableFor(o.name,e.name,y,m0,md),e.name+' '+o.name+' '+y+'-'+p2(m0+1)+'.xls');
+      }catch(err){alert('Ошибка выгрузки: '+(err&&err.message||err))}
+    };
+  }
+  function objsForMonth(y,m0,empId){
+    var ids=[];
+    DB.events.forEach(function(ev){
+      if(ev.empId!==empId)return;
+      if(+ev.ts.slice(0,4)!==y||+ev.ts.slice(5,7)!==m0+1)return;
+      if(ids.indexOf(ev.objId)<0)ids.push(ev.objId);
+    });
+    return DB.objects.filter(function(o){return ids.indexOf(o.id)>=0});
+  }
+  function showAll(y,m0,e){
+    var objs=objsForMonth(y,m0,e.id);
+    if(!objs.length){
+      document.getElementById('rpPv').innerHTML='<p class="hint">За '+MON[m0]+' '+y+' у сотрудника '+esc(e.name)+' нет отметок ни на одном объекте.</p>';
+      return;
+    }
+    var sumRows=[],totDays=0,totMin=0;
+    objs.forEach(function(o){
+      var md=monthData(o.id,e.id,y,m0);
+      var purp=[];
+      DB.events.forEach(function(ev){
+        if(ev.objId===o.id&&ev.empId===e.id&&ev.type==='in'&&ev.purpose&&+ev.ts.slice(0,4)===y&&+ev.ts.slice(5,7)===m0+1&&purp.indexOf(ev.purpose)<0)purp.push(ev.purpose);
+      });
+      totDays+=md.uniqDays;totMin+=md.totalMin;
+      sumRows.push({obj:o.name,days:md.uniqDays,min:md.totalMin,purp:purp});
+    });
+    var h='<div style="overflow:auto;border:1px solid var(--line);border-radius:8px;margin-top:10px"><table class="pv">';
+    h+='<tr><th class="lbl" colspan="4">Сводка: '+esc(e.name)+' — '+MON[m0]+' '+y+'</th></tr>';
+    h+='<tr><th class="lbl">Объект</th><th class="lbl">Уникальных дней</th><th class="lbl">Всего времени</th><th class="lbl">Чем занимался (цели прибытия)</th></tr>';
+    sumRows.forEach(function(r){
+      h+='<tr><td>'+esc(r.obj)+'</td><td>'+r.days+'</td><td>'+fmtHM(r.min)+'</td><td>'+esc(r.purp.join('; '))+'</td></tr>';
+    });
+    h+='<tr><th class="lbl">Итого</th><th class="lbl">'+totDays+'</th><th class="lbl">'+fmtHM(totMin)+'</th><th class="lbl"></th></tr>';
+    h+='</table></div>';
+    sumRows.forEach(function(r,i){
+      var md=monthData(objs[i].id,e.id,y,m0);
+      h+='<div class="card"><h3 style="margin-top:0">'+esc(r.obj)+' — время '+fmtHM(r.min)+' · уникальных дней: '+r.days+'</h3>'+previewHtml(objs[i].name,e.name,y,m0,md)+'</div>';
+    });
+    h+='<div class="row" style="margin-top:10px"><button class="btn ok" id="rpXl">Скачать Excel</button></div>';
+    document.getElementById('rpPv').innerHTML=h;
+    document.getElementById('rpXl').onclick=function(){
+      try{
+        var inner=xlsSummary(e,y,m0,sumRows,totDays,totMin);sumRows.forEach(function(r,i){var md2=monthData(objs[i].id,e.id,y,m0);inner+='<p style="page-break-before:always;margin:0"></p>'+xlsTableFor(objs[i].name,e.name,y,m0,md2);});dlXls(inner,e.name+' все объекты '+y+'-'+p2(m0+1)+'.xls');
+      }catch(err){alert('Ошибка выгрузки: '+(err&&err.message||err))}
+    };
+  }
+}
+function render(){
+  updateBadge();
+  if(tab==='imp')renderImp();
+  else if(tab==='obj')renderObj();
+  else if(tab==='emp')renderEmp();
+  else if(tab==='jr')renderJr();
+  else if(tab==='req')renderReq();
+  else if(tab==='rep')renderRep();
+}
+render();
+</script>
+</body>
+</html>

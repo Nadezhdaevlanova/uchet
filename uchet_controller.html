@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Контролёр объекта — учёт входа/выхода</title>
+<style>
+:root{--bg:#f2f5f8;--card:#fff;--acc:#1a6feb;--ok:#1a9e4b;--bad:#c9352c;--line:#dde5ec;--txt:#1d2733}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--txt);font-size:15px}
+header{background:#14406f;color:#fff;padding:12px 16px}
+header .t{font-size:18px;font-weight:700}
+header .s{opacity:.85;font-size:13px;margin-top:2px}
+nav{display:flex;gap:4px;background:#fff;border-bottom:1px solid var(--line);padding:6px 10px;position:sticky;top:0;z-index:5}
+nav button{border:0;background:none;padding:8px 12px;border-radius:8px;font-size:14px;cursor:pointer;color:#3d4a5a}
+nav button.active{background:#e7f0fe;color:var(--acc);font-weight:600}
+main{max-width:760px;margin:0 auto;padding:14px 12px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.btn{border:0;border-radius:8px;padding:8px 14px;font-size:14px;cursor:pointer;background:#e8eef5;color:#24303d}
+.btn.primary{background:var(--acc);color:#fff}
+.btn.ok{background:var(--ok);color:#fff}
+.btn.warn{background:var(--bad);color:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+input,select,textarea{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;width:100%;background:#fff}
+label{font-size:13px;color:#5a6675;display:block;margin:8px 0 4px}
+.emp{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:#fff;flex-wrap:wrap}
+.emp .nm{font-weight:600}
+.emp .st{font-size:12px;padding:2px 8px;border-radius:20px}
+.st.on{background:#e2f5e9;color:var(--ok)}
+.st.off{background:#edf1f5;color:#7a8794}
+.emp .times{font-size:12px;color:#5a6675}
+.badge{font-size:11px;padding:2px 7px;border-radius:12px;background:#eef2f6;color:#66727f}
+.hint{font-size:12px;color:#8a94a1}
+.overlay{position:fixed;inset:0;background:rgba(15,30,50,.45);display:flex;align-items:center;justify-content:center;z-index:50}
+.dlg{background:#fff;border-radius:12px;padding:18px;width:min(92vw,420px)}
+.dlg h3{margin:0 0 6px;font-size:16px}
+hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+.small{font-size:12px;color:#7a8794}
+</style>
+</head>
+<body>
+<header>
+  <div class="t" id="objTitle">Учёт сотрудников на объекте</div>
+  <div class="s" id="todayLine"></div>
+</header>
+<nav>
+  <button data-tab="reg" class="active">Учёт</button>
+  <button data-tab="rep">Заявки на исправление</button>
+  <button data-tab="set">Настройки</button>
+</nav>
+<main id="main"></main>
+
+<div class="overlay" id="modal" style="display:none">
+  <div class="dlg">
+    <h3 id="mTitle"></h3>
+    <div id="mBody"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button class="btn" id="mCancel">Отмена</button>
+      <button class="btn primary" id="mOk">ОК</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const LS_KEY='uchet_controller_v2';
+let DB=null;
+try{DB=JSON.parse(localStorage.getItem(LS_KEY))}catch(e){DB=null}
+let pinOK=false, tab='reg';
+
+function save(){localStorage.setItem(LS_KEY,JSON.stringify(DB))}
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function p2(n){return String(n).padStart(2,'0')}
+function todayISO(){const d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())}
+function loc(d){return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'T'+p2(d.getHours())+':'+p2(d.getMinutes())}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
+
+document.getElementById('todayLine').textContent='Сегодня: '+todayISO();
+
+let mCb=null;
+function askModal(title,bodyHtml,cb){
+  document.getElementById('mTitle').textContent=title;
+  document.getElementById('mBody').innerHTML=bodyHtml;
+  mCb=cb; document.getElementById('modal').style.display='flex';
+}
+document.getElementById('mCancel').onclick=function(){document.getElementById('modal').style.display='none';mCb=null};
+document.getElementById('mOk').onclick=function(){document.getElementById('modal').style.display='none';if(mCb){var f=mCb;mCb=null;f()}};
+
+document.querySelectorAll('nav button').forEach(function(b){b.onclick=function(){tab=b.dataset.tab;
+  document.querySelectorAll('nav button').forEach(function(x){x.classList.toggle('active',x===b)});render();}});
+
+function daySessions(day,empName){
+  var evs=(DB&&DB.events?DB.events:[]).filter(function(e){return e.emp===empName&&e.ts.slice(0,10)===day})
+    .sort(function(a,b){return a.ts.localeCompare(b.ts)});
+  var ses=[],cur=null;
+  evs.forEach(function(e){
+    if(e.type==='in'){ if(cur) ses.push(cur); cur={in:e.ts,purpose:e.purpose||'',out:null}; }
+    else { if(cur){cur.out=e.ts;ses.push(cur);cur=null;} }
+  });
+  if(cur) ses.push(cur);
+  return ses;
+}
+function tOf(ts){return ts.slice(11,16)}
+
+function renderWizard(){
+  var m=document.getElementById('main');
+  m.innerHTML='<div class="card"><h3 style="margin-top:0">Первый запуск</h3>'+
+   '<label>Название объекта</label><input id="wObj" placeholder="Например: Бобры">'+
+   '<label>ПИН-код настроек (запомните его)</label><input id="wPin" type="password" inputmode="numeric">'+
+   '<label>Повторите ПИН</label><input id="wPin2" type="password" inputmode="numeric">'+
+   '<p class="hint">ПИН нужен, чтобы контролёр не мог менять список сотрудников и название объекта. Его знает только администратор.</p>'+
+   '<button class="btn primary" id="wGo">Создать</button></div>';
+  document.getElementById('wGo').onclick=function(){
+    var o=document.getElementById('wObj').value.trim();
+    var p1=document.getElementById('wPin').value.trim(), q=document.getElementById('wPin2').value.trim();
+    if(!o){alert('Укажите название объекта');return}
+    if(!p1||p1!==q){alert('ПИН не задан или не совпадает');return}
+    DB={obj:o,pin:p1,employees:[],events:[],reports:[]};
+    save();render();
+  };
+}
+
+function renderReg(){
+  var m=document.getElementById('main');
+  var day=document.getElementById('dayPick')?document.getElementById('dayPick').value:todayISO();
+  var isToday=(day===todayISO());
+  var html='<div class="card"><div class="row"><label style="margin:0">Дата:</label>'+
+    '<input type="date" id="dayPick" value="'+(day||todayISO())+'" style="width:auto">'+
+    '<button class="btn primary" id="btnExport">Отправить данные в центр</button></div>'+
+    '<p class="hint">Выберите прибывшего сотрудника из списка и нажмите «Вход», затем запишите цель прибытия. После ухода сотрудника нажмите «Выход». Исправления задним числом не допускаются — для ошибок есть вкладка «Заявки на исправление».</p></div>';
+  var states=DB.employees.map(function(emp){
+    var ses=daySessions(day,emp.name);
+    return {i:DB.employees.indexOf(emp),emp:emp,ses:ses,open:ses.length>0&&ses[ses.length-1].out===null};
+  });
+  if(isToday){
+    var avail=states.filter(function(s){return !s.open});
+    html+='<div class="card"><h3 style="margin-top:0">Прибытие сотрудника</h3>';
+    if(avail.length){
+      html+='<div class="row"><select id="empSel" style="flex:1"><option value="">— выберите сотрудника —</option>'+
+        avail.map(function(s){return '<option value="'+s.i+'">'+esc(s.emp.name)+'</option>'}).join('')+
+        '</select><button class="btn ok" id="btnIn">Вход</button></div>';
+    } else {
+      html+='<p class="hint">Все сотрудники сегодня уже отмечены и вышли с объекта.</p>';
+    }
+    html+='</div>';
+    var open=states.filter(function(s){return s.open});
+    if(open.length){
+      html+='<div class="card"><h3 style="margin-top:0">На объекте</h3>';
+      open.forEach(function(s){
+        var last=s.ses[s.ses.length-1];
+        html+='<div class="emp"><span class="nm">'+esc(s.emp.name)+'</span>'+
+          '<span class="st on">на объекте</span>'+
+          '<span class="times">вход в '+tOf(last.in)+'</span>'+
+          '<button class="btn" data-out="'+s.i+'">Выход</button></div>';
+      });
+      html+='</div>';
+    }
+    var closed=states.filter(function(s){return s.ses.length&&!s.open});
+    if(closed.length){
+      html+='<div class="card"><h3 style="margin-top:0">Смена закрыта</h3>';
+      closed.forEach(function(s){
+        var times=s.ses.map(function(x){return tOf(x.in)+'–'+tOf(x.out)}).join(', ');
+        html+='<div class="emp"><span class="nm">'+esc(s.emp.name)+'</span>'+
+          '<span class="st off">ушёл</span><span class="times">'+esc(times)+'</span></div>';
+      });
+      html+='</div>';
+    }
+  } else {
+    html+='<p class="hint">Просмотр за '+esc(day)+'. Изменения вносятся только за сегодня.</p>';
+    states.forEach(function(s){
+      if(!s.ses.length)return;
+      var times=s.ses.map(function(x){return tOf(x.in)+'–'+(x.out?tOf(x.out):'…')}).join(', ');
+      html+='<div class="emp"><span class="nm">'+esc(s.emp.name)+'</span>'+
+        '<span class="st off">'+esc(times)+'</span></div>';
+    });
+  }
+  m.innerHTML=html;
+  document.getElementById('dayPick').onchange=renderReg;
+  document.getElementById('btnExport').onclick=exportData;
+  var sel=document.getElementById('empSel');
+  var bin=document.getElementById('btnIn');
+  if(bin){bin.disabled=!sel||!sel.value; sel.onchange=function(){bin.disabled=!sel.value};}
+  if(bin){bin.onclick=function(){
+    var idx=+sel.value; var emp=DB.employees[idx];
+    askModal('Вход: '+emp.name,'<label>Цель прибытия (какие работы будет выполнять)</label><textarea id="mP" rows="3" placeholder="Например: сварочные работы на трубопроводе"></textarea>',function(){
+      var pur=document.getElementById('mP').value.trim();
+      if(!pur){alert('Укажите цель прибытия');return}
+      var ts=loc(new Date());
+      DB.events.push({id:DB.obj+'|'+emp.name+'|'+ts,emp:emp.name,type:'in',ts:ts,purpose:pur});
+      save();renderReg();
+    });
+    setTimeout(function(){var t=document.getElementById('mP');if(t)t.focus()},50);
+  };}
+  document.querySelectorAll('[data-out]').forEach(function(b){b.onclick=function(){
+    var emp=DB.employees[+b.dataset.out];
+    askModal('Выход: '+emp.name,'<p>Зафиксировать время выхода <b>'+esc(emp.name)+'</b>?</p>',function(){
+      var ts=loc(new Date());
+      DB.events.push({id:DB.obj+'|'+emp.name+'|'+ts,emp:emp.name,type:'out',ts:ts,purpose:''});
+      save();renderReg();
+    });
+  }});
+}
+
+function renderRep(){
+  var m=document.getElementById('main');
+  var html='<div class="card"><h3 style="margin-top:0">Заявка на исправление</h3>'+
+   '<label>Сотрудник, по которому произошла ошибка</label><select id="rEmp">'+
+   '<option value="">— выберите —</option>'+DB.employees.map(function(e){return '<option>'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<label>Описание ситуации</label><textarea id="rTxt" rows="3" placeholder="Например: забыл нажать «Выход», фактически ушёл в 17:30"></textarea>'+
+   '<div class="row"><button class="btn primary" id="rAdd">Добавить заявку</button>'+
+   '<button class="btn ok" id="btnExport2">Отправить данные в центр</button></div>'+
+   '<p class="hint">Кнопка «Отправить данные» выгружает файл обмена со всеми отметками и заявками — отправьте его тому, кто ведёт приложение сбора информации (мессенджер, почта, облако).</p></div>';
+  html+='<div class="card"><h3 style="margin-top:0">Мои заявки</h3>';
+  if(!DB.reports.length) html+='<p class="hint">Заявок пока нет.</p>';
+  DB.reports.forEach(function(r){
+    html+='<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px">'+
+    '<div class="row"><b>'+esc(r.emp)+'</b><span class="badge">'+(r.sent?'отправлена':'не отправлена')+'</span>'+
+    '<span class="small" style="margin-left:auto">'+r.created.slice(0,16).replace('T',' ')+'</span></div>'+
+    '<div style="margin-top:4px">'+esc(r.text)+'</div></div>';
+  });
+  html+='</div>';
+  m.innerHTML=html;
+  document.getElementById('rAdd').onclick=function(){
+    var e=document.getElementById('rEmp').value, t=document.getElementById('rTxt').value.trim();
+    if(!e){alert('Выберите сотрудника');return}
+    if(!t){alert('Опишите ситуацию');return}
+    DB.reports.push({id:uid(),emp:e,text:t,created:loc(new Date()),sent:false});
+    save();renderRep();
+  };
+  document.getElementById('btnExport2').onclick=exportData;
+}
+
+function renderSet(){
+  var m=document.getElementById('main');
+  if(!pinOK){
+    m.innerHTML='<div class="card"><h3 style="margin-top:0">Настройки защищены ПИН-кодом</h3>'+
+     '<input id="pinIn" type="password" inputmode="numeric" placeholder="Введите ПИН">'+
+     '<button class="btn primary" id="pinGo" style="margin-top:10px">Открыть</button></div>';
+    document.getElementById('pinGo').onclick=function(){
+      if(document.getElementById('pinIn').value===DB.pin){pinOK=true;renderSet()}else alert('Неверный ПИН');
+    };
+    return;
+  }
+  var html='<div class="card"><h3 style="margin-top:0">Объект</h3>'+
+   '<label>Название объекта</label><input id="sObj" value="'+esc(DB.obj)+'">'+
+   '<button class="btn primary" id="sObjGo" style="margin-top:8px">Сохранить название</button></div>';
+  html+='<div class="card"><h3 style="margin-top:0">Список сотрудников</h3>';
+  DB.employees.forEach(function(e,i){
+    html+='<div class="row" style="margin-bottom:6px"><span style="flex:1">'+esc(e.name)+'</span>'+
+     '<button class="btn small" data-ren="'+i+'">Переименовать</button>'+
+     '<button class="btn small warn" data-del="'+i+'">Удалить</button></div>';
+  });
+  html+='<hr><div class="row"><input id="sNew" placeholder="ФИО нового сотрудника" style="flex:1">'+
+   '<button class="btn primary" id="sAdd">Добавить</button></div>'+
+   '<hr><label>Загрузить список сотрудников файлом из приложения сбора информации (.json)</label>'+
+   '<input type="file" id="sRoster" accept=".json,application/json">'+
+   '<hr><div class="row"><label style="margin:0">Сменить ПИН:</label><input id="sPin" type="password" inputmode="numeric" style="width:120px">'+
+   '<button class="btn" id="sPinGo">Сменить</button></div>'+
+   '<hr><button class="btn warn" id="sWipe">Стереть все данные этого устройства</button></div>';
+  m.innerHTML=html;
+  document.getElementById('sObjGo').onclick=function(){var v=document.getElementById('sObj').value.trim();if(v){DB.obj=v;save();render()}};
+  document.getElementById('sAdd').onclick=function(){
+    var v=document.getElementById('sNew').value.trim();if(!v)return;
+    var exists=DB.employees.some(function(e){return e.name.toLowerCase()===v.toLowerCase()});
+    if(exists){alert('Такой сотрудник уже есть');return}
+    DB.employees.push({name:v});save();renderSet();
+  };
+  document.querySelectorAll('[data-ren]').forEach(function(b){b.onclick=function(){
+    var e=DB.employees[+b.dataset.ren];var v=prompt('Новое имя:',e.name);
+    if(v&&v.trim()){e.name=v.trim();save();renderSet()}
+  }});
+  document.querySelectorAll('[data-del]').forEach(function(b){b.onclick=function(){
+    var e=DB.employees[+b.dataset.del];
+    if(confirm('Удалить '+e.name+'? Отметки в журнале останутся, но кнопок для него больше не будет.')){
+      DB.employees.splice(+b.dataset.del,1);save();renderSet();
+    }
+  }});
+  document.getElementById('sRoster').onchange=function(ev){
+    var f=ev.target.files[0];if(!f)return;
+    var r=new FileReader();
+    r.onload=function(){
+      try{
+        var d=JSON.parse(r.result);
+        if(d.app!=='roster'||!Array.isArray(d.employees)){alert('Это не файл списка сотрудников');return}
+        if(!confirm('Заменить список сотрудников на список из файла ('+d.employees.length+' чел.) для объекта «'+d.object+'»?'))return;
+        DB.obj=d.object;
+        DB.employees=d.employees.map(function(x){return {name:typeof x==='string'?x:x.name}});
+        save();render();
+      }catch(e){alert('Не удалось прочитать файл')}
+    };
+    r.readAsText(f);
+  };
+  document.getElementById('sPinGo').onclick=function(){
+    var v=document.getElementById('sPin').value.trim();if(v){DB.pin=v;save();alert('ПИН изменён')}
+  };
+  document.getElementById('sWipe').onclick=function(){
+    if(confirm('Удалить ВСЕ данные на этом устройстве? Их нельзя будет восстановить.')){
+      localStorage.removeItem(LS_KEY);DB=null;pinOK=false;render();
+    }
+  };
+}
+
+function exportData(){
+  if(!DB)return;
+  var data={app:'uchet-exchange',object:DB.obj,exported:loc(new Date()),
+    events:DB.events.map(function(e){return {id:e.id,name:e.emp,type:e.type,ts:e.ts,purpose:e.purpose}}),
+    reports:DB.reports.map(function(r){return {id:r.id,name:r.emp,text:r.text,created:r.created}})};
+  var blob=new Blob([JSON.stringify(data,null,1)],{type:'application/json'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='обмен_'+DB.obj+'_'+todayISO()+'.json';
+  a.click();setTimeout(function(){URL.revokeObjectURL(a.href)},2000);
+  DB.reports.forEach(function(r){r.sent=true});save();
+  alert('Файл обмена скачан. Отправьте его в приложение сбора информации.');
+  render();
+}
+
+function render(){
+  document.getElementById('objTitle').textContent=DB?DB.obj:'Учёт сотрудников на объекте';
+  if(!DB){renderWizard();return}
+  if(tab==='reg')renderReg();
+  else if(tab==='rep')renderRep();
+  else renderSet();
+}
+render();
+</script>
+</body>
+</html>
